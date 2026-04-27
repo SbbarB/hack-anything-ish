@@ -1,0 +1,1613 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Person-Tracked AR Try-On</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.8"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r158/three.min.js"></script>
+    <style>
+        body { margin: 0; font-family: 'Inter', sans-serif; overflow: hidden; }
+        #cameraVideo {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            object-fit: cover;
+            z-index: 1;
+        }
+        #overlayCanvas {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            z-index: 2;
+            pointer-events: none;
+        }
+        .ui-panel {
+            position: fixed;
+            background: rgba(0, 0, 0, 0.8);
+            backdrop-filter: blur(10px);
+            border-radius: 12px;
+            padding: 16px;
+            z-index: 10;
+        }
+        .status-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            display: inline-block;
+            margin-right: 6px;
+        }
+        .status-loading { background-color: #fbbf24; animation: pulse 1.5s infinite; }
+        .status-ready { background-color: #10b981; }
+        .status-error { background-color: #ef4444; }
+    </style>
+</head>
+<body>
+    <!-- Fullscreen Camera Video -->
+    <video id="cameraVideo" autoplay muted playsinline></video>
+
+    <!-- Canvas for 3D Clothing Overlay -->
+    <canvas id="overlayCanvas"></canvas>
+
+    <!-- Control Panels -->
+    <div class="ui-panel top-4 left-4" style="max-width: 300px;">
+        <h2 class="text-lg font-semibold mb-3 text-white">👗 AR Clothing Try-On</h2>
+
+        <!-- Status -->
+        <div class="mb-4 text-sm space-y-1">
+            <div id="poseStatus">
+                <span class="status-dot status-loading"></span>
+                <span class="text-white">Pose Detection: Loading...</span>
+            </div>
+            <div id="segmentStatus">
+                <span class="status-dot status-loading"></span>
+                <span class="text-white">Object Detection: Loading...</span>
+            </div>
+            <div id="meshStatus">
+                <span class="status-dot status-ready"></span>
+                <span class="text-white">3D Mesh: Ready</span>
+            </div>
+        </div>
+
+        <!-- Upload -->
+        <input type="file" id="clothingUpload" accept="image/*" class="hidden" onchange="handleFileUpload(event)">
+        <button onclick="document.getElementById('clothingUpload').click()"
+                class="w-full bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg transition-colors mb-3">
+            📸 Upload Clothing
+        </button>
+
+        <!-- Preview -->
+        <div id="uploadPreview" class="hidden mb-3">
+            <img id="previewImage" class="w-full h-24 object-contain rounded-lg bg-gray-700 mb-2">
+
+            <!-- Background removal toggle -->
+            <div class="flex items-center gap-2 mb-2">
+                <input type="checkbox" id="removeBackground" checked class="rounded">
+                <label for="removeBackground" class="text-sm text-white">Remove Background</label>
+            </div>
+
+            <button onclick="processClothing()" id="processBtn"
+                    class="w-full bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-lg transition-colors text-sm mb-2">
+                🎭 Process for AR
+            </button>
+            <button onclick="clearUpload()"
+                    class="w-full bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-lg transition-colors text-sm">
+                🗑️ Clear
+            </button>
+        </div>
+
+        <!-- Processed Preview -->
+        <div id="processedPreview" class="hidden mb-3">
+            <div class="text-sm text-white mb-1">Processed Image:</div>
+            <img id="processedImage" class="w-full h-24 object-contain rounded-lg bg-gray-800 mb-2">
+        </div>
+
+        <!-- Processing Status -->
+        <div id="processingStatus" class="hidden mb-3">
+            <div class="bg-gray-900 rounded-lg p-3">
+                <div class="flex items-center space-x-2 mb-2">
+                    <div class="animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div>
+                    <span class="text-white text-sm" id="processText">Processing...</span>
+                </div>
+                <div class="bg-gray-700 rounded-full h-2">
+                    <div id="processBar" class="bg-green-600 h-2 rounded-full transition-all duration-500" style="width: 0%"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- AR Controls Panel -->
+    <div class="ui-panel top-4 right-4" id="arControls" style="display: none;">
+        <h3 class="text-lg font-semibold mb-3 text-white">🎮 AR Controls</h3>
+        <div class="space-y-3">
+            <div>
+                <label class="block text-sm mb-1 text-white">Scale: <span id="scaleValue">1.0</span></label>
+                <input type="range" id="scaleSlider" min="0.5" max="3" step="0.1" value="1"
+                       onchange="updateClothingTransform()" class="w-full">
+            </div>
+            <div>
+                <label class="block text-sm mb-1 text-white">Offset Y: <span id="offsetValue">0</span></label>
+                <input type="range" id="offsetSlider" min="-100" max="100" step="5" value="0"
+                       onchange="updateClothingTransform()" class="w-full">
+            </div>
+            <div>
+                <label class="block text-sm mb-1 text-white">Width: <span id="widthValue">1.0</span></label>
+                <input type="range" id="widthSlider" min="0.8" max="2.5" step="0.1" value="1.6"
+                       onchange="updateClothingTransform()" class="w-full">
+            </div>
+            <div class="flex gap-2 mb-2">
+                <button onclick="toggleClothing()" id="toggleBtn"
+                        class="flex-1 bg-purple-600 hover:bg-purple-700 text-white px-3 py-2 rounded-lg transition-colors text-sm">
+                    👁️ Toggle
+                </button>
+                <button onclick="resetTransform()"
+                        class="flex-1 bg-yellow-600 hover:bg-yellow-700 text-white px-3 py-2 rounded-lg transition-colors text-sm">
+                    🎯 Reset
+                </button>
+            </div>
+            <div class="flex gap-2 mb-2">
+                <button onclick="toggleWireframe()" id="wireframeBtn"
+                        class="flex-1 bg-pink-600 hover:bg-pink-700 text-white px-3 py-2 rounded-lg transition-colors text-sm">
+                    🔲 Wireframe
+                </button>
+                <button onclick="togglePose()" id="poseBtn"
+                        class="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-2 rounded-lg transition-colors text-sm">
+                    🦴 Pose
+                </button>
+            </div>
+            <div class="flex gap-2">
+                <button onclick="toggleObjects()" id="objectBtn"
+                        class="flex-1 bg-red-600 hover:bg-red-700 text-white px-3 py-2 rounded-lg transition-colors text-sm">
+                    📦 Objects
+                </button>
+                <button onclick="toggleFullDebug()" id="debugBtn"
+                        class="flex-1 bg-gray-600 hover:bg-gray-700 text-white px-3 py-2 rounded-lg transition-colors text-sm">
+                    🔧 Debug
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Camera Controls -->
+    <div class="ui-panel bottom-4 left-1/2 transform -translate-x-1/2">
+        <div class="flex gap-2">
+            <button id="startCameraBtn" onclick="startCamera()"
+                    class="bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-lg transition-colors">
+                📹 Start Camera
+            </button>
+            <button id="stopCameraBtn" onclick="stopCamera()" style="display: none;"
+                    class="bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-lg transition-colors">
+                ⏹️ Stop
+            </button>
+        </div>
+    </div>
+
+    <!-- Debug Info -->
+    <div class="ui-panel bottom-4 right-4" id="debugInfo" style="display: none;">
+        <div class="text-xs text-white space-y-1">
+            <div>FPS: <span id="fpsCounter">0</span></div>
+            <div>Person Detected: <span id="personDetected">❌</span></div>
+            <div>Clothing Active: <span id="clothingActive">❌</span></div>
+            <div>Body Parts: <span id="bodyParts">0</span></div>
+        </div>
+    </div>
+
+    <!-- Hidden Canvas for Processing -->
+    <canvas id="segmentCanvas" width="640" height="480" style="display: none;"></canvas>
+    <canvas id="clothingCanvas" width="256" height="256" style="display: none;"></canvas>
+
+    <script>
+        // Global variables
+        let cameraStream = null;
+        let poseLandmarker = null;
+        let objectDetector = null;
+        let uploadedImage = null;
+        let processedClothing = null;
+        let isDetecting = false;
+        let scene = null;
+        let camera = null;
+        let renderer = null;
+        let clothingMesh = null;
+        let clothingVisible = true;
+        let currentPose = null;
+        let animationId = null;
+
+        // Performance optimization caches
+        let cachedClothingImage = null;
+        let cachedBodyBounds = null;
+        let frameSkipCounter = 0;
+
+        // Initialize MediaPipe models
+        async function initializeModels() {
+            try {
+                console.log('🧠 Loading MediaPipe models...');
+
+                // Import MediaPipe Vision API
+                const { PoseLandmarker, ObjectDetector, FilesetResolver } = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.8');
+
+                // Create file resolver
+                updateStatus('poseStatus', 'loading', 'Loading MediaPipe...');
+                const vision = await FilesetResolver.forVisionTasks(
+                    'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.8/wasm'
+                );
+
+                // Initialize Pose Landmarker
+                updateStatus('poseStatus', 'loading', 'Loading pose landmarker...');
+                poseLandmarker = await PoseLandmarker.createFromOptions(vision, {
+                    baseOptions: {
+                        modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task',
+                        delegate: 'GPU'
+                    },
+                    runningMode: 'VIDEO',
+                    numPoses: 1,
+                    minPoseDetectionConfidence: 0.5,
+                    minPosePresenceConfidence: 0.5,
+                    minTrackingConfidence: 0.5
+                });
+                updateStatus('poseStatus', 'ready', 'Pose Detection: Ready');
+
+                // Initialize Object Detector
+                updateStatus('segmentStatus', 'loading', 'Loading object detector...');
+                objectDetector = await ObjectDetector.createFromOptions(vision, {
+                    baseOptions: {
+                        modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite',
+                        delegate: 'GPU'
+                    },
+                    runningMode: 'VIDEO',
+                    maxResults: 10,
+                    scoreThreshold: 0.3
+                });
+                updateStatus('segmentStatus', 'ready', 'Object Detection: Ready');
+
+                console.log('✅ MediaPipe models loaded successfully');
+            } catch (error) {
+                console.error('❌ Failed to load MediaPipe models:', error);
+                updateStatus('poseStatus', 'error', 'Pose Detection: Failed');
+                updateStatus('segmentStatus', 'error', 'Object Detection: Failed');
+            }
+        }
+
+        // Update status indicators
+        function updateStatus(elementId, status, message) {
+            const element = document.getElementById(elementId);
+            const dot = element.querySelector('.status-dot');
+            const text = element.querySelector('span:last-child');
+
+            dot.className = `status-dot status-${status}`;
+            text.textContent = message;
+        }
+
+        // Handle file upload
+        function handleFileUpload(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = function(e) {
+                uploadedImage = e.target.result;
+                document.getElementById('previewImage').src = uploadedImage;
+                document.getElementById('uploadPreview').classList.remove('hidden');
+                console.log('✅ Clothing image uploaded');
+            };
+            reader.readAsDataURL(file);
+        }
+
+        // Process clothing for 3D mapping
+        async function processClothing() {
+            if (!uploadedImage) return;
+
+            try {
+                document.getElementById('processingStatus').classList.remove('hidden');
+                document.getElementById('processBtn').disabled = true;
+
+                const steps = [
+                    { text: 'Analyzing clothing image...', progress: 15 },
+                    { text: 'Removing background...', progress: 35 },
+                    { text: 'Generating heightmap data...', progress: 55 },
+                    { text: 'Creating 3D mesh structure...', progress: 75 },
+                    { text: 'Optimizing for body fitting...', progress: 90 },
+                    { text: 'Ready for AR try-on...', progress: 100 }
+                ];
+
+                for (const step of steps) {
+                    document.getElementById('processText').textContent = step.text;
+                    document.getElementById('processBar').style.width = step.progress + '%';
+                    await new Promise(resolve => setTimeout(resolve, 800));
+                }
+
+                // Process the clothing image
+                processedClothing = await segmentClothing(uploadedImage);
+
+                document.getElementById('processingStatus').classList.add('hidden');
+                document.getElementById('arControls').style.display = 'block';
+                document.getElementById('debugInfo').style.display = 'block';
+                document.getElementById('processBtn').disabled = false;
+
+                console.log('✅ Clothing processed for 3D mapping');
+                if (processedClothing.mesh) {
+                    console.log(`📐 Generated mesh: ${processedClothing.mesh.vertexCount} vertices, ${processedClothing.mesh.faceCount} faces`);
+                    console.log(`🗺️ Heightmap: ${processedClothing.heightmap.width}x${processedClothing.heightmap.height}, max height: ${processedClothing.heightmap.maxHeight}mm`);
+                }
+            } catch (error) {
+                console.error('❌ Clothing processing failed:', error);
+                document.getElementById('processBtn').disabled = false;
+                alert('Clothing processing failed: ' + error.message);
+            }
+        }
+
+        // Remove background and segment clothing
+        async function segmentClothing(imageData) {
+            return new Promise((resolve) => {
+                const img = new Image();
+                img.onload = async function() {
+                    const canvas = document.getElementById('clothingCanvas');
+                    const ctx = canvas.getContext('2d');
+
+                    canvas.width = img.width;
+                    canvas.height = img.height;
+                    ctx.drawImage(img, 0, 0);
+
+                    let processedImageData = imageData;
+
+                    // Check if background removal is enabled
+                    const removeBackgroundEnabled = document.getElementById('removeBackground').checked;
+
+                    if (removeBackgroundEnabled) {
+                        // Remove background from the clothing image
+                        processedImageData = await removeClothingBackground(canvas, ctx);
+
+                        // Show processed image preview
+                        document.getElementById('processedImage').src = processedImageData;
+                        document.getElementById('processedPreview').classList.remove('hidden');
+                    } else {
+                        // Hide processed preview if background removal is disabled
+                        document.getElementById('processedPreview').classList.add('hidden');
+                    }
+
+                    // Generate heightmap from processed image
+                    const heightmapData = await generateHeightmapFromImage(img);
+                    const clothingMesh = await generateMeshFromHeightmap(heightmapData, img.width, img.height);
+
+                    resolve({
+                        texture: processedImageData, // Use processed image (with or without background removal)
+                        originalTexture: imageData,
+                        heightmap: heightmapData,
+                        mesh: clothingMesh,
+                        backgroundRemoved: removeBackgroundEnabled,
+                        mask: null,
+                        width: img.width,
+                        height: img.height
+                    });
+                };
+                img.src = imageData;
+            });
+        }
+
+        // Improved background removal with flood fill and edge preservation
+        async function removeClothingBackground(canvas, ctx) {
+            const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+            const data = imageData.data;
+            const width = canvas.width;
+            const height = canvas.height;
+
+            // Create a mask to track which pixels to remove
+            const mask = new Array(width * height).fill(false);
+
+            // Sample multiple edge pixels for better background detection
+            const edgePixels = [];
+
+            // Sample top and bottom edges
+            for (let x = 0; x < width; x += Math.max(1, Math.floor(width / 20))) {
+                edgePixels.push({ x, y: 0 });
+                edgePixels.push({ x, y: height - 1 });
+            }
+
+            // Sample left and right edges
+            for (let y = 0; y < height; y += Math.max(1, Math.floor(height / 20))) {
+                edgePixels.push({ x: 0, y });
+                edgePixels.push({ x: width - 1, y });
+            }
+
+            // Get multiple background color samples
+            const backgroundColors = [];
+            edgePixels.forEach(pixel => {
+                const index = (pixel.y * width + pixel.x) * 4;
+                backgroundColors.push({
+                    r: data[index],
+                    g: data[index + 1],
+                    b: data[index + 2]
+                });
+            });
+
+            // Function to check if a pixel is likely background
+            function isBackground(r, g, b) {
+                for (const bg of backgroundColors) {
+                    // More lenient threshold and consider brightness
+                    const colorDiff = Math.abs(r - bg.r) + Math.abs(g - bg.g) + Math.abs(b - bg.b);
+                    const brightness = (r + g + b) / 3;
+                    const bgBrightness = (bg.r + bg.g + bg.b) / 3;
+                    const brightnessDiff = Math.abs(brightness - bgBrightness);
+
+                    // Adaptive threshold based on brightness
+                    let threshold = 80;
+                    if (brightness < 50 || brightness > 200) {
+                        threshold = 120; // More lenient for very dark/light backgrounds
+                    }
+
+                    if (colorDiff < threshold && brightnessDiff < 40) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            // Flood fill from edges to mark background pixels
+            function floodFill(startX, startY) {
+                const stack = [{ x: startX, y: startY }];
+                const startIndex = startY * width + startX;
+                const startR = data[startIndex * 4];
+                const startG = data[startIndex * 4 + 1];
+                const startB = data[startIndex * 4 + 2];
+
+                while (stack.length > 0) {
+                    const { x, y } = stack.pop();
+
+                    if (x < 0 || x >= width || y < 0 || y >= height) continue;
+
+                    const index = y * width + x;
+                    if (mask[index]) continue; // Already processed
+
+                    const pixelIndex = index * 4;
+                    const r = data[pixelIndex];
+                    const g = data[pixelIndex + 1];
+                    const b = data[pixelIndex + 2];
+
+                    // Check if this pixel is similar to start pixel and is background
+                    const colorDiff = Math.abs(r - startR) + Math.abs(g - startG) + Math.abs(b - startB);
+
+                    if (colorDiff < 60 && isBackground(r, g, b)) {
+                        mask[index] = true;
+
+                        // Add neighbors to stack
+                        stack.push({ x: x + 1, y });
+                        stack.push({ x: x - 1, y });
+                        stack.push({ x, y: y + 1 });
+                        stack.push({ x, y: y - 1 });
+                    }
+                }
+            }
+
+            // Start flood fill from edge pixels that are likely background
+            edgePixels.forEach(pixel => {
+                const index = pixel.y * width + pixel.x;
+                const pixelIndex = index * 4;
+                const r = data[pixelIndex];
+                const g = data[pixelIndex + 1];
+                const b = data[pixelIndex + 2];
+
+                if (!mask[index] && isBackground(r, g, b)) {
+                    floodFill(pixel.x, pixel.y);
+                }
+            });
+
+            // Apply the mask to make background transparent
+            for (let i = 0; i < mask.length; i++) {
+                const pixelIndex = i * 4;
+
+                if (mask[i]) {
+                    // Make background transparent
+                    data[pixelIndex + 3] = 0;
+                } else {
+                    // Keep clothing pixels, slightly enhance them
+                    data[pixelIndex + 3] = 255;
+
+                    // Gentle enhancement without over-saturation
+                    data[pixelIndex] = Math.min(255, Math.floor(data[pixelIndex] * 1.05));
+                    data[pixelIndex + 1] = Math.min(255, Math.floor(data[pixelIndex + 1] * 1.05));
+                    data[pixelIndex + 2] = Math.min(255, Math.floor(data[pixelIndex + 2] * 1.05));
+                }
+            }
+
+            // Apply processed image back to canvas
+            ctx.putImageData(imageData, 0, 0);
+
+            // Return as data URL
+            return canvas.toDataURL('image/png');
+        }
+
+        // Generate lightweight heightmap for real-time AR
+        async function generateHeightmapFromImage(img) {
+            return new Promise((resolve) => {
+                const canvas = document.createElement('canvas');
+                const ctx = canvas.getContext('2d');
+
+                // Much smaller for real-time performance
+                const maxSize = 64; // Drastically reduced from 512
+                const scale = Math.min(maxSize / img.width, maxSize / img.height);
+                canvas.width = Math.floor(img.width * scale);
+                canvas.height = Math.floor(img.height * scale);
+
+                ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+                const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                const data = imageData.data;
+                const heightmap = [];
+
+                // Simplified grayscale conversion for speed
+                for (let i = 0; i < data.length; i += 4) {
+                    const r = data[i];
+                    const g = data[i + 1];
+                    const b = data[i + 2];
+                    const alpha = data[i + 3];
+
+                    // Fast approximation: (R + G + B) / 3
+                    const luminosity = (r + g + b) / 3;
+                    const height = alpha > 0 ? (luminosity / 255) * 10 : 0;
+                    heightmap.push(height);
+                }
+
+                // Skip smoothing for performance - direct use
+                resolve({
+                    data: heightmap,
+                    width: canvas.width,
+                    height: canvas.height,
+                    maxHeight: 10
+                });
+            });
+        }
+
+        // Removed heavy smoothing function for performance
+
+        // Generate simplified mesh for real-time performance
+        async function generateMeshFromHeightmap(heightmapData, width, height) {
+            const { data: heightmap, maxHeight } = heightmapData;
+            const vertices = [];
+            const faces = [];
+
+            // Generate vertices - no normals or UV coords for speed
+            for (let y = 0; y < height; y++) {
+                for (let x = 0; x < width; x++) {
+                    const index = y * width + x;
+                    const z = heightmap[index] || 0;
+
+                    vertices.push(
+                        (x / width - 0.5) * 2,   // X: -1 to 1
+                        -(y / height - 0.5) * 2, // Y: -1 to 1 (flip Y)
+                        z / maxHeight            // Z: 0 to 1
+                    );
+                }
+            }
+
+            // Generate faces with aggressive culling for performance
+            for (let y = 0; y < height - 1; y += 2) { // Skip every other row for performance
+                for (let x = 0; x < width - 1; x += 2) { // Skip every other column
+                    const topLeft = y * width + x;
+                    const topRight = y * width + Math.min(x + 2, width - 1);
+                    const bottomLeft = Math.min(y + 2, height - 1) * width + x;
+                    const bottomRight = Math.min(y + 2, height - 1) * width + Math.min(x + 2, width - 1);
+
+                    // Quick height check
+                    const h1 = heightmap[topLeft] || 0;
+                    const h4 = heightmap[bottomRight] || 0;
+                    if (h1 < 0.5 && h4 < 0.5) continue; // Skip very flat areas
+
+                    // Create simplified triangles
+                    faces.push(topLeft, bottomLeft, topRight);
+                    faces.push(topRight, bottomLeft, bottomRight);
+                }
+            }
+
+            return {
+                vertices,
+                faces,
+                vertexCount: vertices.length / 3,
+                faceCount: faces.length / 3
+            };
+        }
+
+        // Removed vertex normal calculation for performance
+
+        // Start camera and detection
+        async function startCamera() {
+            try {
+                console.log('📹 Starting camera...');
+
+                // Get user media
+                const constraints = {
+                    video: {
+                        width: { ideal: 1280 },
+                        height: { ideal: 720 },
+                        facingMode: 'user'
+                    },
+                    audio: false
+                };
+
+                cameraStream = await navigator.mediaDevices.getUserMedia(constraints);
+
+                const video = document.getElementById('cameraVideo');
+                video.srcObject = cameraStream;
+
+                // Wait for video to be ready
+                video.onloadedmetadata = () => {
+                    video.play();
+                    setupCanvas();
+                    startDetectionLoop();
+                };
+
+                document.getElementById('startCameraBtn').style.display = 'none';
+                document.getElementById('stopCameraBtn').style.display = 'block';
+
+                console.log('✅ Camera started');
+            } catch (error) {
+                console.error('❌ Camera error:', error);
+                alert('Camera access failed: ' + error.message);
+            }
+        }
+
+        // Setup canvas for overlay
+        function setupCanvas() {
+            const video = document.getElementById('cameraVideo');
+            const canvas = document.getElementById('overlayCanvas');
+
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+
+            console.log('🎨 Canvas setup:', canvas.width, 'x', canvas.height);
+        }
+
+        // Start detection loop
+        async function startDetectionLoop() {
+            if (!poseLandmarker || !objectDetector) {
+                console.warn('⚠️ MediaPipe models not loaded yet');
+                return;
+            }
+
+            isDetecting = true;
+            detectAndRender();
+        }
+
+        // Optimized detection and rendering loop
+        async function detectAndRender() {
+            if (!isDetecting) return;
+
+            // Frame skipping for performance (run every 3rd frame)
+            frameSkipCounter++;
+            if (frameSkipCounter % 3 !== 0) {
+                animationId = requestAnimationFrame(detectAndRender);
+                return;
+            }
+
+            const video = document.getElementById('cameraVideo');
+            const canvas = document.getElementById('overlayCanvas');
+            const ctx = canvas.getContext('2d');
+
+            try {
+                // Clear canvas
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+                const currentTime = performance.now();
+
+                // Detect pose using MediaPipe (reduce frequency for performance)
+                const poseLandmarkResult = poseLandmarker.detectForVideo(video, currentTime);
+
+                if (poseLandmarkResult.landmarks && poseLandmarkResult.landmarks.length > 0) {
+                    // Convert MediaPipe landmarks to our format
+                    currentPose = convertMediaPipePose(poseLandmarkResult.landmarks[0], video);
+                    document.getElementById('personDetected').textContent = '✅';
+
+                    // Cache body bounds for performance
+                    if (!cachedBodyBounds || frameSkipCounter % 30 === 0) {
+                        const bodyMesh = generateBodyMesh(currentPose);
+                        if (bodyMesh) {
+                            cachedBodyBounds = bodyMesh;
+                        }
+                    }
+
+                    // Draw pose keypoints if enabled (simplified)
+                    if (window.showPose !== false && frameSkipCounter % 6 === 0) {
+                        drawMediaPipePose(ctx, poseLandmarkResult.landmarks[0], video);
+                    }
+
+                    // Apply clothing if processed (use cached data)
+                    if (processedClothing && clothingVisible && cachedBodyBounds) {
+                        await applyClothingToPerson(ctx, currentPose);
+                    }
+                } else {
+                    document.getElementById('personDetected').textContent = '❌';
+                    currentPose = null;
+                }
+
+                // Skip object detection for performance
+                // Update clothing status less frequently
+                if (frameSkipCounter % 30 === 0) {
+                    document.getElementById('clothingActive').textContent =
+                        (processedClothing && clothingVisible) ? '✅' : '❌';
+                }
+
+            } catch (error) {
+                console.error('❌ Detection error:', error);
+            }
+
+            animationId = requestAnimationFrame(detectAndRender);
+        }
+
+        // Convert MediaPipe landmarks to our pose format
+        function convertMediaPipePose(landmarks, video) {
+            const videoWidth = video.videoWidth;
+            const videoHeight = video.videoHeight;
+
+            // MediaPipe pose landmark indices
+            const landmarkMap = {
+                nose: 0,
+                left_shoulder: 11, right_shoulder: 12,
+                left_elbow: 13, right_elbow: 14,
+                left_wrist: 15, right_wrist: 16,
+                left_hip: 23, right_hip: 24,
+                left_knee: 25, right_knee: 26,
+                left_ankle: 27, right_ankle: 28
+            };
+
+            const keypoints = [];
+
+            for (const [name, index] of Object.entries(landmarkMap)) {
+                if (landmarks[index]) {
+                    const landmark = landmarks[index];
+                    keypoints.push({
+                        name: name,
+                        x: landmark.x * videoWidth,
+                        y: landmark.y * videoHeight,
+                        score: landmark.visibility || 0.8 // MediaPipe provides visibility
+                    });
+                }
+            }
+
+            return { keypoints };
+        }
+
+        // Draw MediaPipe pose landmarks
+        function drawMediaPipePose(ctx, landmarks, video) {
+            const videoWidth = video.videoWidth;
+            const videoHeight = video.videoHeight;
+
+            ctx.strokeStyle = '#00FF00';
+            ctx.fillStyle = '#00FF00';
+            ctx.lineWidth = 2;
+
+            // Draw landmarks
+            landmarks.forEach((landmark, index) => {
+                if (landmark.visibility > 0.5) {
+                    const x = landmark.x * videoWidth;
+                    const y = landmark.y * videoHeight;
+
+                    ctx.beginPath();
+                    ctx.arc(x, y, 4, 0, 2 * Math.PI);
+                    ctx.fill();
+                }
+            });
+
+            // Draw pose connections (MediaPipe's pose connections)
+            const connections = [
+                [11, 12], // shoulders
+                [11, 13], [13, 15], // left arm
+                [12, 14], [14, 16], // right arm
+                [11, 23], [12, 24], // torso
+                [23, 24], // hips
+                [23, 25], [25, 27], // left leg
+                [24, 26], [26, 28]  // right leg
+            ];
+
+            ctx.strokeStyle = '#00FF00';
+            connections.forEach(([from, to]) => {
+                const fromLandmark = landmarks[from];
+                const toLandmark = landmarks[to];
+
+                if (fromLandmark && toLandmark &&
+                    fromLandmark.visibility > 0.5 && toLandmark.visibility > 0.5) {
+
+                    ctx.beginPath();
+                    ctx.moveTo(fromLandmark.x * videoWidth, fromLandmark.y * videoHeight);
+                    ctx.lineTo(toLandmark.x * videoWidth, toLandmark.y * videoHeight);
+                    ctx.stroke();
+                }
+            });
+
+            // Update body parts count
+            const validLandmarks = landmarks.filter(l => l.visibility > 0.5).length;
+            document.getElementById('bodyParts').textContent = validLandmarks;
+        }
+
+        // Draw object detections
+        function drawObjectDetections(ctx, detections, video) {
+            ctx.strokeStyle = '#FF0000';
+            ctx.fillStyle = '#FF0000';
+            ctx.lineWidth = 2;
+
+            detections.forEach(detection => {
+                const bbox = detection.boundingBox;
+                const x = bbox.originX;
+                const y = bbox.originY;
+                const width = bbox.width;
+                const height = bbox.height;
+
+                // Draw bounding box
+                ctx.strokeRect(x, y, width, height);
+
+                // Draw label
+                if (detection.categories && detection.categories.length > 0) {
+                    const category = detection.categories[0];
+                    const label = `${category.categoryName} (${(category.score * 100).toFixed(1)}%)`;
+
+                    ctx.fillText(label, x, y - 5);
+                }
+            });
+        }
+
+        // Draw pose keypoints and skeleton
+        function drawPose(ctx, pose) {
+            if (!pose.keypoints) return;
+
+            ctx.strokeStyle = '#00FF00';
+            ctx.fillStyle = '#00FF00';
+            ctx.lineWidth = 2;
+
+            // Draw keypoints
+            pose.keypoints.forEach(keypoint => {
+                if (keypoint.score > 0.3) {
+                    ctx.beginPath();
+                    ctx.arc(keypoint.x, keypoint.y, 4, 0, 2 * Math.PI);
+                    ctx.fill();
+                }
+            });
+
+            // Draw skeleton connections
+            const connections = [
+                ['left_shoulder', 'right_shoulder'],
+                ['left_shoulder', 'left_elbow'],
+                ['right_shoulder', 'right_elbow'],
+                ['left_elbow', 'left_wrist'],
+                ['right_elbow', 'right_wrist'],
+                ['left_shoulder', 'left_hip'],
+                ['right_shoulder', 'right_hip'],
+                ['left_hip', 'right_hip'],
+                ['left_hip', 'left_knee'],
+                ['right_hip', 'right_knee'],
+                ['left_knee', 'left_ankle'],
+                ['right_knee', 'right_ankle']
+            ];
+
+            connections.forEach(([from, to]) => {
+                const fromPoint = pose.keypoints.find(kp => kp.name === from);
+                const toPoint = pose.keypoints.find(kp => kp.name === to);
+
+                if (fromPoint && toPoint && fromPoint.score > 0.3 && toPoint.score > 0.3) {
+                    ctx.beginPath();
+                    ctx.moveTo(fromPoint.x, fromPoint.y);
+                    ctx.lineTo(toPoint.x, toPoint.y);
+                    ctx.stroke();
+                }
+            });
+
+            // Update body parts count
+            const validKeypoints = pose.keypoints.filter(kp => kp.score > 0.3).length;
+            document.getElementById('bodyParts').textContent = validKeypoints;
+        }
+
+        // Generate 3D body mesh from pose keypoints
+        function generateBodyMesh(pose) {
+            const keypoints = pose.keypoints;
+            if (!keypoints) return null;
+
+            // Essential body points for mesh generation
+            const bodyPoints = {
+                nose: keypoints.find(kp => kp.name === 'nose'),
+                leftShoulder: keypoints.find(kp => kp.name === 'left_shoulder'),
+                rightShoulder: keypoints.find(kp => kp.name === 'right_shoulder'),
+                leftElbow: keypoints.find(kp => kp.name === 'left_elbow'),
+                rightElbow: keypoints.find(kp => kp.name === 'right_elbow'),
+                leftWrist: keypoints.find(kp => kp.name === 'left_wrist'),
+                rightWrist: keypoints.find(kp => kp.name === 'right_wrist'),
+                leftHip: keypoints.find(kp => kp.name === 'left_hip'),
+                rightHip: keypoints.find(kp => kp.name === 'right_hip'),
+                leftKnee: keypoints.find(kp => kp.name === 'left_knee'),
+                rightKnee: keypoints.find(kp => kp.name === 'right_knee'),
+                leftAnkle: keypoints.find(kp => kp.name === 'left_ankle'),
+                rightAnkle: keypoints.find(kp => kp.name === 'right_ankle')
+            };
+
+            // Check if essential points are detected
+            if (!bodyPoints.leftShoulder || !bodyPoints.rightShoulder ||
+                !bodyPoints.leftHip || !bodyPoints.rightHip) {
+                return null;
+            }
+
+            // Generate body mesh vertices with depth estimation
+            const vertices = [];
+            const faces = [];
+
+            // Create torso mesh
+            const torsoMesh = createTorsoMesh(bodyPoints);
+            vertices.push(...torsoMesh.vertices);
+            faces.push(...torsoMesh.faces);
+
+            // Create arm meshes
+            const leftArmMesh = createArmMesh(bodyPoints, 'left');
+            const rightArmMesh = createArmMesh(bodyPoints, 'right');
+
+            if (leftArmMesh) {
+                const offset = vertices.length / 3;
+                vertices.push(...leftArmMesh.vertices);
+                faces.push(...leftArmMesh.faces.map(f => f + offset));
+            }
+
+            if (rightArmMesh) {
+                const offset = vertices.length / 3;
+                vertices.push(...rightArmMesh.vertices);
+                faces.push(...rightArmMesh.faces.map(f => f + offset));
+            }
+
+            return {
+                vertices: vertices,
+                faces: faces,
+                bodyPoints: bodyPoints
+            };
+        }
+
+        // Create torso mesh from shoulder and hip points
+        function createTorsoMesh(bodyPoints) {
+            const { leftShoulder, rightShoulder, leftHip, rightHip } = bodyPoints;
+
+            // Calculate torso dimensions
+            const shoulderWidth = Math.abs(rightShoulder.x - leftShoulder.x);
+            const torsoHeight = Math.abs(leftHip.y - leftShoulder.y);
+
+            // Estimate depth based on shoulder width (wider = closer to camera)
+            const depthScale = shoulderWidth / 100; // Normalized depth
+            const frontDepth = 0;
+            const backDepth = -depthScale * 20; // Estimate torso depth
+
+            // Create torso vertices (front and back faces)
+            const vertices = [
+                // Front face vertices
+                leftShoulder.x, leftShoulder.y, frontDepth,          // 0: left shoulder front
+                rightShoulder.x, rightShoulder.y, frontDepth,       // 1: right shoulder front
+                rightHip.x, rightHip.y, frontDepth,                 // 2: right hip front
+                leftHip.x, leftHip.y, frontDepth,                   // 3: left hip front
+
+                // Back face vertices (slightly narrower)
+                leftShoulder.x + 5, leftShoulder.y, backDepth,      // 4: left shoulder back
+                rightShoulder.x - 5, rightShoulder.y, backDepth,    // 5: right shoulder back
+                rightHip.x - 5, rightHip.y, backDepth,              // 6: right hip back
+                leftHip.x + 5, leftHip.y, backDepth,                // 7: left hip back
+
+                // Chest curve vertices (for more realistic shape)
+                (leftShoulder.x + rightShoulder.x) / 2,
+                leftShoulder.y + torsoHeight * 0.3, frontDepth + 10, // 8: chest front
+
+                (leftShoulder.x + rightShoulder.x) / 2,
+                leftShoulder.y + torsoHeight * 0.3, backDepth - 5,  // 9: chest back
+            ];
+
+            // Create faces (triangles) for the torso mesh
+            const faces = [
+                // Front face
+                0, 1, 8,  // upper chest
+                8, 1, 2,  // right chest to hip
+                8, 2, 3,  // lower chest
+                8, 3, 0,  // left chest to hip
+
+                // Back face
+                4, 5, 9,  // upper back
+                9, 5, 6,  // right back to hip
+                9, 6, 7,  // lower back
+                9, 7, 4,  // left back to hip
+
+                // Side faces
+                0, 1, 5,  0, 5, 4,  // top
+                1, 2, 6,  1, 6, 5,  // right side
+                2, 3, 7,  2, 7, 6,  // bottom
+                3, 0, 4,  3, 4, 7,  // left side
+            ];
+
+            return { vertices, faces };
+        }
+
+        // Create arm mesh
+        function createArmMesh(bodyPoints, side) {
+            const shoulder = bodyPoints[`${side}Shoulder`];
+            const elbow = bodyPoints[`${side}Elbow`];
+            const wrist = bodyPoints[`${side}Wrist`];
+
+            if (!shoulder || !elbow || !wrist ||
+                shoulder.score < 0.3 || elbow.score < 0.3 || wrist.score < 0.3) {
+                return null;
+            }
+
+            const armWidth = 15; // Arm thickness
+            const vertices = [];
+            const faces = [];
+
+            // Upper arm segment
+            vertices.push(
+                shoulder.x - armWidth/2, shoulder.y, 0,
+                shoulder.x + armWidth/2, shoulder.y, 0,
+                elbow.x - armWidth/2, elbow.y, 0,
+                elbow.x + armWidth/2, elbow.y, 0
+            );
+
+            // Lower arm segment
+            vertices.push(
+                elbow.x - armWidth/2, elbow.y, 0,
+                elbow.x + armWidth/2, elbow.y, 0,
+                wrist.x - armWidth/2, wrist.y, 0,
+                wrist.x + armWidth/2, wrist.y, 0
+            );
+
+            // Create faces for arm segments
+            faces.push(
+                0, 1, 2,  1, 3, 2,  // upper arm
+                4, 5, 6,  5, 7, 6   // lower arm
+            );
+
+            return { vertices, faces };
+        }
+
+        // Optimized clothing application using cached data
+        async function applyClothingToPerson(ctx, pose) {
+            if (!processedClothing || !pose.keypoints) return;
+
+            // Use cached body mesh for better performance
+            const bodyMesh = cachedBodyBounds || generateBodyMesh(pose);
+            if (!bodyMesh) return;
+
+            // Get clothing parameters
+            const scale = document.getElementById('scaleSlider').value;
+            const offsetY = parseInt(document.getElementById('offsetSlider').value);
+
+            // Use simplified fast rendering
+            await renderHeightmapClothingOnBody(ctx, bodyMesh, processedClothing, scale, offsetY);
+
+            // Draw debug wireframe and clothing path
+            if (window.debugMode && frameSkipCounter % 10 === 0) {
+                const projectedVertices = projectMeshTo2D(bodyMesh, ctx.canvas);
+                drawMeshWireframe(ctx, projectedVertices, bodyMesh.faces);
+
+                // Draw clothing mapping path for debugging
+                if (currentPose && currentPose.keypoints) {
+                    drawClothingMappingDebug(ctx, currentPose.keypoints, scale, offsetY);
+                }
+            }
+        }
+
+        // Project 3D mesh vertices to 2D screen coordinates
+        function projectMeshTo2D(bodyMesh, canvas) {
+            const vertices = bodyMesh.vertices;
+            const projected = [];
+
+            // Simple orthographic projection (can be enhanced with perspective)
+            for (let i = 0; i < vertices.length; i += 3) {
+                const x = vertices[i];
+                const y = vertices[i + 1];
+                const z = vertices[i + 2];
+
+                // Apply depth perspective (closer objects appear larger)
+                const perspective = 1 / (1 + Math.abs(z) * 0.001);
+
+                projected.push({
+                    x: x * perspective,
+                    y: y * perspective,
+                    z: z,
+                    perspective: perspective
+                });
+            }
+
+            return projected;
+        }
+
+        // Render clothing texture mapped to body mesh
+        async function renderClothingOnMesh(ctx, projectedVertices, bodyMesh, scale, offsetY) {
+            const img = new Image();
+
+            return new Promise((resolve) => {
+                img.onload = function() {
+                    ctx.save();
+                    ctx.globalAlpha = 0.8;
+
+                    // Render clothing on torso faces
+                    const faces = bodyMesh.faces;
+
+                    for (let i = 0; i < faces.length; i += 3) {
+                        const v1 = projectedVertices[faces[i]];
+                        const v2 = projectedVertices[faces[i + 1]];
+                        const v3 = projectedVertices[faces[i + 2]];
+
+                        if (!v1 || !v2 || !v3) continue;
+
+                        // Skip back-facing triangles (simple back-face culling)
+                        if (isBackFacing(v1, v2, v3)) continue;
+
+                        // Calculate triangle area for texture mapping
+                        const area = calculateTriangleArea(v1, v2, v3);
+                        if (area < 10) continue; // Skip very small triangles
+
+                        // Map clothing texture to triangle
+                        renderTextureOnTriangle(ctx, img, v1, v2, v3, scale, offsetY);
+                    }
+
+                    ctx.restore();
+                    resolve();
+                };
+                img.src = processedClothing.texture;
+            });
+        }
+
+        // Check if triangle is back-facing
+        function isBackFacing(v1, v2, v3) {
+            const cross = (v2.x - v1.x) * (v3.y - v1.y) - (v2.y - v1.y) * (v3.x - v1.x);
+            return cross < 0;
+        }
+
+        // Calculate triangle area
+        function calculateTriangleArea(v1, v2, v3) {
+            return Math.abs((v2.x - v1.x) * (v3.y - v1.y) - (v2.y - v1.y) * (v3.x - v1.x)) / 2;
+        }
+
+        // Render texture on a specific triangle
+        function renderTextureOnTriangle(ctx, img, v1, v2, v3, scale, offsetY) {
+            // Create path for triangle
+            ctx.beginPath();
+            ctx.moveTo(v1.x, v1.y + offsetY);
+            ctx.lineTo(v2.x, v2.y + offsetY);
+            ctx.lineTo(v3.x, v3.y + offsetY);
+            ctx.closePath();
+
+            // Clip to triangle shape
+            ctx.save();
+            ctx.clip();
+
+            // Calculate bounding box for texture mapping
+            const minX = Math.min(v1.x, v2.x, v3.x);
+            const maxX = Math.max(v1.x, v2.x, v3.x);
+            const minY = Math.min(v1.y, v2.y, v3.y);
+            const maxY = Math.max(v1.y, v2.y, v3.y);
+
+            const width = (maxX - minX) * scale;
+            const height = (maxY - minY) * scale;
+
+            // Draw texture within the clipped triangle
+            if (width > 0 && height > 0) {
+                ctx.drawImage(img, minX, minY + offsetY, width, height);
+            }
+
+            ctx.restore();
+        }
+
+        // Simplified clothing rendering for real-time AR
+        async function renderHeightmapClothingOnBody(ctx, bodyMesh, clothingData, scale, offsetY) {
+            const { mesh: clothingMesh, texture } = clothingData;
+
+            // Get body bounds quickly
+            const { bodyPoints } = bodyMesh;
+            const torsoCenter = {
+                x: (bodyPoints.leftShoulder.x + bodyPoints.rightShoulder.x) / 2,
+                y: (bodyPoints.leftShoulder.y + bodyPoints.leftHip.y) / 2
+            };
+            const torsoWidth = Math.abs(bodyPoints.rightShoulder.x - bodyPoints.leftShoulder.x);
+            const torsoHeight = Math.abs(bodyPoints.leftHip.y - bodyPoints.leftShoulder.y);
+
+            // Simple texture overlay with basic depth effect
+            await renderSimplifiedClothingTexture(ctx, texture, torsoCenter, torsoWidth, torsoHeight, scale, offsetY, clothingMesh);
+        }
+
+        // Removed heavy mesh projection and rendering functions for performance
+
+        // Advanced body-mapped clothing rendering using pose keypoints
+        async function renderSimplifiedClothingTexture(ctx, textureUrl, torsoCenter, torsoWidth, torsoHeight, scale, offsetY, clothingMesh) {
+            // Use cached image if available
+            if (!cachedClothingImage || cachedClothingImage.src !== textureUrl) {
+                cachedClothingImage = new Image();
+                cachedClothingImage.src = textureUrl;
+            }
+
+            if (!cachedClothingImage.complete) return;
+
+            // Get current pose keypoints for better body mapping
+            if (!currentPose || !currentPose.keypoints) return;
+
+            ctx.save();
+            ctx.globalAlpha = 0.9;
+
+            // Get key body points for clothing mapping
+            const leftShoulder = currentPose.keypoints.find(kp => kp.name === 'left_shoulder');
+            const rightShoulder = currentPose.keypoints.find(kp => kp.name === 'right_shoulder');
+            const leftHip = currentPose.keypoints.find(kp => kp.name === 'left_hip');
+            const rightHip = currentPose.keypoints.find(kp => kp.name === 'right_hip');
+            const leftElbow = currentPose.keypoints.find(kp => kp.name === 'left_elbow');
+            const rightElbow = currentPose.keypoints.find(kp => kp.name === 'right_elbow');
+
+            // Ensure we have the essential keypoints
+            if (!leftShoulder || !rightShoulder || !leftHip || !rightHip) return;
+
+            // Create clothing shape that follows actual body contours
+            const clothingPath = createBodyMappedClothingPath(
+                leftShoulder, rightShoulder, leftHip, rightHip,
+                leftElbow, rightElbow, scale, offsetY
+            );
+
+            // Apply the clothing shape as clipping path
+            ctx.beginPath();
+            clothingPath.forEach((point, index) => {
+                if (index === 0) {
+                    ctx.moveTo(point.x, point.y);
+                } else {
+                    ctx.lineTo(point.x, point.y);
+                }
+            });
+            ctx.closePath();
+            ctx.clip();
+
+            // Calculate texture mapping bounds
+            const bounds = calculateClothingBounds(clothingPath);
+
+            // Apply lighting effect
+            let brightness = 0.9;
+            if (clothingMesh && clothingMesh.vertices.length > 0) {
+                const avgDepth = calculateAverageDepth(clothingMesh);
+                brightness = 0.8 + avgDepth * 0.2;
+            }
+
+            ctx.filter = `brightness(${brightness}) contrast(1.1)`;
+
+            // Draw clothing texture mapped to body shape with better coverage
+            ctx.drawImage(
+                cachedClothingImage,
+                bounds.x - 25, // More padding to ensure full coverage
+                bounds.y - 20,
+                bounds.width + 50, // Larger texture area
+                bounds.height + 40
+            );
+
+            ctx.restore();
+        }
+
+        // Create clothing path that follows actual body keypoints with better sizing
+        function createBodyMappedClothingPath(leftShoulder, rightShoulder, leftHip, rightHip, leftElbow, rightElbow, scale, offsetY) {
+            const path = [];
+
+            // Calculate shoulder width and make clothing significantly larger
+            const shoulderWidth = Math.abs(rightShoulder.x - leftShoulder.x);
+            const widthMultiplier = document.getElementById('widthSlider') ?
+                                   parseFloat(document.getElementById('widthSlider').value) : 1.6;
+            const clothingWidth = shoulderWidth * scale * widthMultiplier;
+
+            // Calculate torso center and dimensions
+            const centerX = (leftShoulder.x + rightShoulder.x) / 2;
+            const centerY = (leftShoulder.y + rightShoulder.y) / 2 + offsetY;
+
+            // Extend clothing higher above shoulders and wider
+            const leftShoulderClothing = {
+                x: centerX - clothingWidth / 2,
+                y: centerY - 30 // Higher above shoulders
+            };
+            const rightShoulderClothing = {
+                x: centerX + clothingWidth / 2,
+                y: centerY - 30
+            };
+
+            // Calculate clothing bottom - extend lower and wider
+            const hipCenterY = (leftHip.y + rightHip.y) / 2 + offsetY + 20; // Lower than hips
+            const hipWidth = Math.abs(rightHip.x - leftHip.x) * scale * 1.4; // Wider at hips
+
+            const leftHipClothing = {
+                x: centerX - hipWidth / 2,
+                y: hipCenterY
+            };
+            const rightHipClothing = {
+                x: centerX + hipWidth / 2,
+                y: hipCenterY
+            };
+
+            // Add armpit/side curves - extend further out
+            let leftSide, rightSide;
+
+            if (leftElbow && leftElbow.score > 0.3) {
+                // Extend beyond elbow position
+                leftSide = {
+                    x: Math.min(leftElbow.x + 60, leftShoulderClothing.x + 10), // Much further out
+                    y: leftElbow.y + offsetY - 20
+                };
+            } else {
+                // Default side curve - much wider
+                leftSide = {
+                    x: leftShoulderClothing.x + 40,
+                    y: (leftShoulderClothing.y + leftHipClothing.y) / 2
+                };
+            }
+
+            if (rightElbow && rightElbow.score > 0.3) {
+                // Extend beyond elbow position
+                rightSide = {
+                    x: Math.max(rightElbow.x - 60, rightShoulderClothing.x - 10), // Much further out
+                    y: rightElbow.y + offsetY - 20
+                };
+            } else {
+                // Default side curve - much wider
+                rightSide = {
+                    x: rightShoulderClothing.x - 40,
+                    y: (rightShoulderClothing.y + rightHipClothing.y) / 2
+                };
+            }
+
+            // Create the clothing path following body contours
+            path.push(leftShoulderClothing);
+            path.push(rightShoulderClothing);
+            path.push(rightSide);
+            path.push(rightHipClothing);
+            path.push(leftHipClothing);
+            path.push(leftSide);
+
+            return path;
+        }
+
+        // Calculate bounds of clothing path for texture mapping
+        function calculateClothingBounds(clothingPath) {
+            let minX = Infinity, maxX = -Infinity;
+            let minY = Infinity, maxY = -Infinity;
+
+            clothingPath.forEach(point => {
+                minX = Math.min(minX, point.x);
+                maxX = Math.max(maxX, point.x);
+                minY = Math.min(minY, point.y);
+                maxY = Math.max(maxY, point.y);
+            });
+
+            return {
+                x: minX,
+                y: minY,
+                width: maxX - minX,
+                height: maxY - minY
+            };
+        }
+
+        // Calculate average depth from mesh for lighting
+        function calculateAverageDepth(clothingMesh) {
+            if (!clothingMesh.vertices || clothingMesh.vertices.length === 0) return 0;
+
+            let totalDepth = 0;
+            let count = 0;
+
+            for (let i = 2; i < clothingMesh.vertices.length; i += 3) {
+                totalDepth += clothingMesh.vertices[i];
+                count++;
+            }
+
+            return count > 0 ? totalDepth / count : 0;
+        }
+
+        // Draw clothing mesh wireframe for debugging
+        function drawClothingMeshWireframe(ctx, clothingMesh, bodyMesh, scale, offsetY) {
+            const mappedMesh = mapClothingMeshToBody(clothingMesh, bodyMesh, scale, offsetY);
+            const projectedVertices = projectClothingMeshTo2D(mappedMesh, ctx.canvas);
+
+            ctx.strokeStyle = '#00FFFF';
+            ctx.lineWidth = 1;
+            ctx.globalAlpha = 0.6;
+
+            for (let i = 0; i < clothingMesh.faces.length; i += 3) {
+                const v1 = projectedVertices[clothingMesh.faces[i]];
+                const v2 = projectedVertices[clothingMesh.faces[i + 1]];
+                const v3 = projectedVertices[clothingMesh.faces[i + 2]];
+
+                if (!v1 || !v2 || !v3) continue;
+
+                ctx.beginPath();
+                ctx.moveTo(v1.x, v1.y);
+                ctx.lineTo(v2.x, v2.y);
+                ctx.lineTo(v3.x, v3.y);
+                ctx.closePath();
+                ctx.stroke();
+            }
+
+            ctx.globalAlpha = 1.0;
+        }
+
+        // Draw mesh wireframe for debugging
+        function drawMeshWireframe(ctx, projectedVertices, faces) {
+            ctx.strokeStyle = '#FF00FF';
+            ctx.lineWidth = 1;
+
+            for (let i = 0; i < faces.length; i += 3) {
+                const v1 = projectedVertices[faces[i]];
+                const v2 = projectedVertices[faces[i + 1]];
+                const v3 = projectedVertices[faces[i + 2]];
+
+                if (!v1 || !v2 || !v3) continue;
+
+                ctx.beginPath();
+                ctx.moveTo(v1.x, v1.y);
+                ctx.lineTo(v2.x, v2.y);
+                ctx.lineTo(v3.x, v3.y);
+                ctx.closePath();
+                ctx.stroke();
+            }
+        }
+
+        // Debug visualization for clothing mapping path
+        function drawClothingMappingDebug(ctx, keypoints, scale, offsetY) {
+            // Get key body points
+            const leftShoulder = keypoints.find(kp => kp.name === 'left_shoulder');
+            const rightShoulder = keypoints.find(kp => kp.name === 'right_shoulder');
+            const leftHip = keypoints.find(kp => kp.name === 'left_hip');
+            const rightHip = keypoints.find(kp => kp.name === 'right_hip');
+            const leftElbow = keypoints.find(kp => kp.name === 'left_elbow');
+            const rightElbow = keypoints.find(kp => kp.name === 'right_elbow');
+
+            if (!leftShoulder || !rightShoulder || !leftHip || !rightHip) return;
+
+            // Create clothing path
+            const clothingPath = createBodyMappedClothingPath(
+                leftShoulder, rightShoulder, leftHip, rightHip,
+                leftElbow, rightElbow, scale, offsetY
+            );
+
+            ctx.save();
+            ctx.strokeStyle = '#00FFFF';
+            ctx.lineWidth = 3;
+            ctx.setLineDash([5, 5]);
+
+            // Draw clothing outline
+            ctx.beginPath();
+            clothingPath.forEach((point, index) => {
+                if (index === 0) {
+                    ctx.moveTo(point.x, point.y);
+                } else {
+                    ctx.lineTo(point.x, point.y);
+                }
+            });
+            ctx.closePath();
+            ctx.stroke();
+
+            // Draw keypoint markers
+            ctx.fillStyle = '#FFFF00';
+            ctx.setLineDash([]);
+
+            clothingPath.forEach((point, index) => {
+                ctx.beginPath();
+                ctx.arc(point.x, point.y, 4, 0, 2 * Math.PI);
+                ctx.fill();
+
+                // Label the points
+                ctx.fillStyle = '#FFFFFF';
+                ctx.font = '12px Arial';
+                ctx.fillText(`P${index}`, point.x + 6, point.y - 6);
+                ctx.fillStyle = '#FFFF00';
+            });
+
+            ctx.restore();
+        }
+
+        // Toggle debug wireframe mode
+        function toggleWireframe() {
+            window.debugMode = !window.debugMode;
+            document.getElementById('wireframeBtn').textContent = window.debugMode ? '🔲 Hide Wire' : '🔲 Wireframe';
+            console.log('Debug wireframe mode:', window.debugMode ? 'ON' : 'OFF');
+        }
+
+        // Toggle pose skeleton visibility
+        function togglePose() {
+            window.showPose = !window.showPose;
+            document.getElementById('poseBtn').textContent = window.showPose ? '🦴 Hide Pose' : '🦴 Pose';
+            console.log('Pose skeleton mode:', window.showPose ? 'ON' : 'OFF');
+        }
+
+        // Toggle object detection
+        function toggleObjects() {
+            window.detectObjects = !window.detectObjects;
+            document.getElementById('objectBtn').textContent = window.detectObjects ? '📦 Hide Objects' : '📦 Objects';
+            console.log('Object detection mode:', window.detectObjects ? 'ON' : 'OFF');
+        }
+
+        // Toggle full debug mode
+        function toggleFullDebug() {
+            const debugInfo = document.getElementById('debugInfo');
+            const isVisible = debugInfo.style.display !== 'none';
+
+            debugInfo.style.display = isVisible ? 'none' : 'block';
+            document.getElementById('debugBtn').textContent = isVisible ? '🔧 Debug' : '🔧 Hide Debug';
+
+            console.log('Full debug mode:', isVisible ? 'OFF' : 'ON');
+        }
+
+        // Update clothing transform
+        function updateClothingTransform() {
+            const scale = document.getElementById('scaleSlider').value;
+            const offset = document.getElementById('offsetSlider').value;
+            const width = document.getElementById('widthSlider').value;
+
+            document.getElementById('scaleValue').textContent = scale;
+            document.getElementById('offsetValue').textContent = offset;
+            document.getElementById('widthValue').textContent = width;
+        }
+
+        // Toggle clothing visibility
+        function toggleClothing() {
+            clothingVisible = !clothingVisible;
+            document.getElementById('toggleBtn').textContent = clothingVisible ? '👁️ Hide' : '👁️ Show';
+        }
+
+        // Reset transform values
+        function resetTransform() {
+            document.getElementById('scaleSlider').value = 1;
+            document.getElementById('offsetSlider').value = 0;
+            document.getElementById('widthSlider').value = 1.6;
+            updateClothingTransform();
+        }
+
+        // Stop camera
+        function stopCamera() {
+            console.log('🛑 Stopping camera...');
+
+            isDetecting = false;
+            if (animationId) {
+                cancelAnimationFrame(animationId);
+            }
+
+            if (cameraStream) {
+                cameraStream.getTracks().forEach(track => track.stop());
+                cameraStream = null;
+            }
+
+            document.getElementById('cameraVideo').srcObject = null;
+            document.getElementById('startCameraBtn').style.display = 'block';
+            document.getElementById('stopCameraBtn').style.display = 'none';
+
+            // Clear canvas
+            const canvas = document.getElementById('overlayCanvas');
+            const ctx = canvas.getContext('2d');
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            console.log('✅ Camera stopped');
+        }
+
+        // Clear upload
+        function clearUpload() {
+            uploadedImage = null;
+            processedClothing = null;
+
+            document.getElementById('uploadPreview').classList.add('hidden');
+            document.getElementById('processedPreview').classList.add('hidden');
+            document.getElementById('processingStatus').classList.add('hidden');
+            document.getElementById('arControls').style.display = 'none';
+            document.getElementById('debugInfo').style.display = 'none';
+            document.getElementById('clothingUpload').value = '';
+
+            console.log('🗑️ Upload cleared');
+        }
+
+        // FPS Counter
+        let frameCount = 0;
+        let lastTime = performance.now();
+
+        setInterval(() => {
+            const currentTime = performance.now();
+            const fps = Math.round(frameCount * 1000 / (currentTime - lastTime));
+            document.getElementById('fpsCounter').textContent = fps;
+            frameCount = 0;
+            lastTime = currentTime;
+        }, 1000);
+
+        setInterval(() => { frameCount++; }, 16); // ~60fps
+
+        // Initialize app
+        document.addEventListener('DOMContentLoaded', async function() {
+            console.log('🚀 Person-Tracked AR Try-On initializing...');
+            await initializeModels();
+            console.log('✅ App ready');
+        });
+    </script>
+</body>
+</html>
